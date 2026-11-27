@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CSV 위치 데이터 지도 시각화</title>
+    
+    <!-- Tailwind CSS (UI 스타일링) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Leaflet.js CSS & JS (오픈소스 지도 라이브러리 - API 키 불필요) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    
+    <!-- Leaflet MarkerCluster (대량 좌표 클러스터링 지원) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+
+    <!-- PapaParse (안정적인 CSV 파싱 라이브러리) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+
+    <!-- Google Fonts: Inter & Noto Sans KR -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans KR', sans-serif;
+        }
+        /* 지도 컨테이너가 전체 높이를 차지하도록 설정 */
+        #map {
+            z-index: 1;
+        }
+        /* 커스텀 스크롤바 */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 h-screen flex flex-col overflow-hidden">
+
+    <!-- 상단 헤더 -->
+    <header class="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between shadow-sm z-10">
+        <div class="flex items-center space-x-3">
+            <div class="bg-blue-600 text-white p-2 rounded-lg shadow-sm">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+            </div>
+            <div>
+                <h1 class="text-lg font-bold text-slate-900 leading-tight">CSV 위치 데이터 지도 뷰어</h1>
+                <p class="text-xs text-slate-500">CSV 파일을 업로드하여 위도·경도 좌표를 지도에 시각화합니다</p>
+            </div>
+        </div>
+        
+        <div class="flex items-center space-x-2">
+            <button id="downloadSampleBtn" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium py-2 px-3 rounded-lg transition flex items-center space-x-1 border border-slate-200">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                <span>샘플 CSV 다운로드</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 알림 메시지 박스 (alert() 대체용) -->
+    <div id="toastContainer" class="fixed top-16 right-4 z-50 flex flex-col space-y-2 pointer-events-none"></div>
+
+    <!-- 메인 컨텐츠 영역 (사이드바 + 지도) -->
+    <div class="flex-1 flex flex-col md:flex-row overflow-hidden">
+        
+        <!-- 왼쪽 컨트롤 사이드바 -->
+        <aside class="w-full md:w-80 lg:w-96 bg-white border-r border-slate-200 flex flex-col h-1/2 md:h-full z-10 shadow-sm">
+            <div class="p-4 overflow-y-auto flex-1 space-y-5">
+                
+                <!-- 1. 파일 업로드 영역 -->
+                <div>
+                    <label class="block text-sm font-semibold text-slate-700 mb-2">1. CSV 파일 선택</label>
+                    <div id="dropZone" class="border-2 border-dashed border-slate-300 rounded-xl p-5 text-center hover:border-blue-500 hover:bg-blue-50/50 transition cursor-pointer relative">
+                        <input type="file" id="csvFileInput" accept=".csv" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 mx-auto text-slate-400 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                        </svg>
+                        <p class="text-sm font-medium text-slate-700" id="fileNameDisplay">클릭하거나 CSV 파일을 드래그하세요</p>
+                        <p class="text-xs text-slate-400 mt-1">UTF-8 또는 EUC-KR 인코딩 지원</p>
+                    </div>
+                </div>
+
+                <!-- 2. 열(Column) 매핑 설정 (파일 업로드 후 활성화) -->
+                <div id="columnMappingSection" class="hidden space-y-4 pt-2 border-t border-slate-100">
+                    <div class="flex items-center justify-between">
+                        <label class="block text-sm font-semibold text-slate-700">2. 좌표 열(Column) 매핑</label>
+                        <span class="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium" id="rowCountBadge">0행 로드됨</span>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label for="latSelect" class="block text-xs font-medium text-slate-600 mb-1">위도 (Latitude) *</label>
+                            <select id="latSelect" class="w-full rounded-lg border-slate-300 border bg-slate-50 px-2.5 py-2 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"></select>
+                        </div>
+                        <div>
+                            <label for="lngSelect" class="block text-xs font-medium text-slate-600 mb-1">경도 (Longitude) *</label>
+                            <select id="lngSelect" class="w-full rounded-lg border-slate-300 border bg-slate-50 px-2.5 py-2 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"></select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="labelSelect" class="block text-xs font-medium text-slate-600 mb-1">마커 이름 / 라벨 열 (선택사항)</label>
+                        <select id="labelSelect" class="w-full rounded-lg border-slate-300 border bg-slate-50 px-2.5 py-2 text-sm focus:border-blue-500 focus:bg-white focus:outline-none">
+                            <option value="">-- 선택 안함 (모든 정보 표시) --</option>
+                        </select>
+                    </div>
+
+                    <!-- 옵션 체크박스 -->
+                    <div class="flex items-center space-x-2 pt-1">
+                        <input type="checkbox" id="clusterToggle" checked class="rounded text-blue-600 focus:ring-blue-500 h-4 w-4">
+                        <label for="clusterToggle" class="text-xs text-slate-600 cursor-pointer">마커 클러스터링 사용 (많은 데이터 최적화)</label>
+                    </div>
+
+                    <div class="flex space-x-2 pt-1">
+                        <button id="plotBtn" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-lg shadow-sm transition text-sm flex items-center justify-center space-x-1">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+                            </svg>
+                            <span>지도에 표시하기</span>
+                        </button>
+                        <button id="clearBtn" class="bg-slate-100 hover:bg-slate-200 text-slate-600 font-medium py-2.5 px-3 rounded-lg transition text-sm" title="초기화">
+                            초기화
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 3. 데이터 요약 및 목록 -->
+                <div id="dataSummarySection" class="hidden space-y-2 pt-2 border-t border-slate-100">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold text-slate-700">표시된 위치 목록</span>
+                        <span class="text-xs text-slate-500" id="validStats">유효: 0 / 제외: 0</span>
+                    </div>
+                    <div id="locationList" class="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                        <!-- 동적으로 생성되는 위치 리스트 -->
+                    </div>
+                </div>
+
+            </div>
+            
+            <!-- 사이드바 하단 안내 -->
+            <div class="p-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-400 text-center">
+                모든 데이터는 브라우저 내에서만 처리되며 외부 서버로 전송되지 않습니다.
+            </div>
+        </aside>
+
+        <!-- 오른쪽 지도 영역 -->
+        <main class="flex-1 relative h-1/2 md:h-full">
+            <div id="map" class="w-full h-full"></div>
+            
+            <!-- 지도 우측 하단 현재 상태 오버레이 -->
+            <div id="mapOverlayBadge" class="hidden absolute bottom-6 left-4 z-[400] bg-white/90 backdrop-blur-sm px-3.5 py-2 rounded-lg shadow-md border border-slate-200 text-xs font-medium text-slate-700">
+                총 <span id="markerCountText" class="text-blue-600 font-bold">0</span>개의 좌표가 지도에 표시되었습니다.
+            </div>
+        </main>
+
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. 전역 변수 및 지도 초기화
+        // ==========================================
+        let map;
+        let markersLayer; // 일반 마커 그룹 또는 클러스터 그룹
+        let parsedCsvData = [];
+        let csvHeaders = [];
+        let activeMarkers = []; // 리스트 클릭 시 마커 포커스용
+
+        // 서울 시청을 기본 중심 좌표로 설정
+        const DEFAULT_CENTER = [37.5665, 126.9780];
+        const DEFAULT_ZOOM = 11;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            initMap();
+            setupEventListeners();
+        });
+
+        /**
+         * Leaflet 지도 초기화 함수
+         */
+        function initMap() {
+            map = L.map('map').setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+
+            // 1. CARTO Voyager 타일 레이어
+            const cartoVoyager = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+                maxZoom: 19,
+                subdomains: 'abcd',
+                attribution: '&copy; OpenStreetMap &copy; CARTO'
+            });
+
+            // 2. Esri World Street Map (일반 도로 지도)
+            const esriStreet = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19,
+                attribution: 'Tiles &copy; Esri'
+            });
+
+            // 3. Esri 위성 지도 타일 레이어
+            const esriSatellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19,
+                attribution: 'Tiles &copy; Esri'
+            });
+
+            // 4. 오프라인/방화벽 차단 환경용 내장 대한민국 벡터 배경 레이어 (외부 타일 서버 불필요)
+            const offlineKoreaLayer = createOfflineKoreaVectorLayer();
+
+            // 타일 로딩 에러 감지 카운터 (외부 타일이 방화벽에 막혔을 때 자동으로 내장 지도로 전환)
+            let tileErrorCount = 0;
+            cartoVoyager.on('tileerror', () => {
+                tileErrorCount++;
+                if (tileErrorCount === 3) {
+                    map.removeLayer(cartoVoyager);
+                    offlineKoreaLayer.addTo(map);
+                    showToast('외부 지도 서버 연결이 차단되어 내장 벡터 지도로 자동 전환되었습니다.', 'warning');
+                }
+            });
+
+            // 기본 지도 추가
+            cartoVoyager.addTo(map);
+
+            // 우측 상단 지도 스타일 전환 컨트롤 추가
+            const baseMaps = {
+                "기본 지도 (CARTO)": cartoVoyager,
+                "도로 지도 (Esri)": esriStreet,
+                "위성 지도 (Esri)": esriSatellite,
+                "내장 벡터 지도 (방화벽/오프라인용)": offlineKoreaLayer
+            };
+            L.control.layers(baseMaps, null, { collapsed: false }).addTo(map);
+
+            // 마커 레이어 초기화
+            markersLayer = L.markerClusterGroup();
+            map.addLayer(markersLayer);
+        }
+
+        /**
+         * 외부 타일 서버가 차단된 환경에서도 작동하는 순수 JS 내장 대한민국 윤곽 및 위경도 그리드 레이어
+         */
+        function createOfflineKoreaVectorLayer() {
+            const group = L.layerGroup();
+
+            // 한반도 주요 해안선 및 시도 간략 폴리곤 (위도, 경도)
+            const koreaOutline = [
+                [38.61, 128.36], [38.20, 128.59], [37.75, 128.90], [37.44, 129.17],
+                [36.99, 129.41], [36.03, 129.36], [35.53, 129.31], [35.17, 129.07],
+                [34.85, 128.43], [34.74, 127.74], [34.48, 126.90], [34.30, 126.53],
+                [34.78, 126.38], [35.36, 126.44], [35.98, 126.71], [36.40, 126.48],
+                [36.78, 126.13], [37.00, 126.82], [37.45, 126.63], [37.75, 126.48],
+                [37.95, 126.68], [38.25, 127.15], [38.30, 127.80], [38.61, 128.36]
+            ];
+
+            // 제주도 윤곽
+            const jejuOutline = [
+                [33.51, 126.52], [33.55, 126.75], [33.45, 126.93], [33.24, 126.56],
+                [33.22, 126.26], [33.35, 126.17], [33.51, 126.52]
+            ];
+
+            // 한반도 육지 폴리곤 스타일
+            L.polygon(koreaOutline, {
+                color: '#64748b',
+                weight: 2,
+                fillColor: '#e2e8f0',
+                fillOpacity: 0.7
+            }).addTo(group);
+
+            L.polygon(jejuOutline, {
+                color: '#64748b',
+                weight: 2,
+                fillColor: '#e2e8f0',
+                fillOpacity: 0.7
+            }).addTo(group);
+
+            // 위도/경도 그리드 라인 추가 (1도 간격)
+            for (let lat = 33; lat <= 39; lat++) {
+                L.polyline([[lat, 124], [lat, 131]], { color: '#cbd5e1', weight: 1, dashArray: '4, 4' }).addTo(group);
+            }
+            for (let lng = 124; lng <= 131; lng++) {
+                L.polyline([[33, lng], [39, lng]], { color: '#cbd5e1', weight: 1, dashArray: '4, 4' }).addTo(group);
+            }
+
+            // 주요 도시 기준점 라벨 표시
+            const majorCities = [
+                { name: '서울', coords: [37.5665, 126.9780] },
+                { name: '인천', coords: [37.4563, 126.7052] },
+                { name: '춘천', coords: [37.8813, 127.7298] },
+                { name: '강릉', coords: [37.7519, 128.8761] },
+                { name: '대전', coords: [36.3504, 127.3845] },
+                { name: '청주', coords: [36.6424, 127.4890] },
+                { name: '대구', coords: [35.8714, 128.6014] },
+                { name: '전주', coords: [35.8242, 127.1480] },
+                { name: '광주', coords: [35.1595, 126.8526] },
+                { name: '부산', coords: [35.1796, 129.0756] },
+                { name: '제주', coords: [33.4996, 126.5312] }
+            ];
+
+            majorCities.forEach(city => {
+                L.circleMarker(city.coords, {
+                    radius: 3,
+                    color: '#475569',
+                    fillColor: '#475569',
+                    fillOpacity: 1
+                }).bindTooltip(city.name, { permanent: true, direction: 'right', className: 'text-[10px] font-bold text-slate-600 bg-transparent border-0 shadow-none' }).addTo(group);
+            });
+
+            return group;
+        }
+
+        // ==========================================
+        // 2. UI 알림 (Toast) 유틸리티 (alert 대체)
+        // ==========================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            
+            const colors = {
+                info: 'bg-slate-800 text-white',
+                success: 'bg-emerald-600 text-white',
+                warning: 'bg-amber-500 text-white',
+                error: 'bg-rose-600 text-white'
+            };
+
+            toast.className = `${colors[type] || colors.info} px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium transition-all duration-300 transform translate-x-0 opacity-100 flex items-center space-x-2 pointer-events-auto`;
+            toast.innerHTML = `<span>${message}</span>`;
+            
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-x-4');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+
+        // ==========================================
+        // 3. 이벤트 리스너 설정
+        // ==========================================
+        function setupEventListeners() {
+            const fileInput = document.getElementById('csvFileInput');
+            const dropZone = document.getElementById('dropZone');
+            const plotBtn = document.getElementById('plotBtn');
+            const clearBtn = document.getElementById('clearBtn');
+            const downloadSampleBtn = document.getElementById('downloadSampleBtn');
+
+            // 파일 선택 이벤트
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files.length > 0) {
+                    handleFileUpload(e.target.files[0]);
+                }
+            });
+
+            // 드래그 앤 드롭 시각 효과
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('border-blue-500', 'bg-blue-50');
+            });
+
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('border-blue-500', 'bg-blue-50');
+            });
+
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-blue-500', 'bg-blue-50');
+                if (e.dataTransfer.files.length > 0) {
+                    const file = e.dataTransfer.files[0];
+                    if (file.name.toLowerCase().endsWith('.csv')) {
+                        handleFileUpload(file);
+                    } else {
+                        showToast('CSV 파일(.csv)만 업로드할 수 있습니다.', 'error');
+                    }
+                }
+            });
+
+            // 지도에 표시하기 버튼
+            plotBtn.addEventListener('click', plotCoordinatesOnMap);
+
+            // 초기화 버튼
+            clearBtn.addEventListener('click', resetApplication);
+
+            // 샘플 CSV 다운로드 버튼
+            downloadSampleBtn.addEventListener('click', downloadSampleCSV);
+        }
+
+        // ==========================================
+        // 4. CSV 파일 읽기 및 인코딩 자동 감지 파싱
+        // ==========================================
+        function handleFileUpload(file) {
+            document.getElementById('fileNameDisplay').textContent = file.name;
+            
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const buffer = e.target.result;
+                // UTF-8로 먼저 디코딩 시도 (한글 깨짐 방지 체크)
+                let decoder = new TextDecoder('utf-8', { fatal: true });
+                let csvText;
+                try {
+                    csvText = decoder.decode(buffer);
+                } catch (err) {
+                    // UTF-8 실패 시 한국 엑셀 기본 인코딩인 EUC-KR로 재시도
+                    decoder = new TextDecoder('euc-kr');
+                    csvText = decoder.decode(buffer);
+                }
+
+                parseCSVText(csvText);
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        /**
+         * PapaParse를 이용해 CSV 문자열을 객체 배열로 변환
+         */
+        function parseCSVText(csvText) {
+            Papa.parse(csvText, {
+                header: true,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    if (!results.data || results.data.length === 0) {
+                        showToast('CSV 파일에 데이터가 없습니다.', 'error');
+                        return;
+                    }
+
+                    parsedCsvData = results.data;
+                    csvHeaders = results.meta.fields || Object.keys(parsedCsvData[0]);
+
+                    populateColumnSelectors(csvHeaders);
+                    document.getElementById('rowCountBadge').textContent = `${parsedCsvData.length.toLocaleString()}행 로드됨`;
+                    document.getElementById('columnMappingSection').classList.remove('hidden');
+                    
+                    showToast('CSV 파일을 성공적으로 불러왔습니다.', 'success');
+                    
+                    // 위도/경도 열이 자동으로 감지되었다면 즉시 지도에 표시
+                    if (document.getElementById('latSelect').value && document.getElementById('lngSelect').value) {
+                        plotCoordinatesOnMap();
+                    }
+                },
+                error: function(err) {
+                    showToast(`CSV 파싱 중 오류가 발생했습니다: ${err.message}`, 'error');
+                }
+            });
+        }
+
+        /**
+         * 열 선택 드롭다운 채우기 및 위도/경도 열 자동 추측
+         */
+        function populateColumnSelectors(headers) {
+            const latSelect = document.getElementById('latSelect');
+            const lngSelect = document.getElementById('lngSelect');
+            const labelSelect = document.getElementById('labelSelect');
+
+            latSelect.innerHTML = '';
+            lngSelect.innerHTML = '';
+            labelSelect.innerHTML = '<option value="">-- 선택 안함 (모든 정보 표시) --</option>';
+
+            let detectedLat = '';
+            let detectedLng = '';
+            let detectedLabel = '';
+
+            // 위도, 경도, 이름 키워드 패턴
+            const latKeywords = ['lat', 'latitude', '위도', 'y', 'y좌표', 'ypos'];
+            const lngKeywords = ['lng', 'lon', 'long', 'longitude', '경도', 'x', 'x좌표', 'xpos'];
+            const labelKeywords = ['name', 'title', 'label', '이름', '명칭', '장소', '상호', '시설명', '주소'];
+
+            headers.forEach(header => {
+                const cleanHeader = header.trim();
+                const lowerHeader = cleanHeader.toLowerCase();
+
+                // 옵션 생성
+                latSelect.add(new Option(cleanHeader, header));
+                lngSelect.add(new Option(cleanHeader, header));
+                labelSelect.add(new Option(cleanHeader, header));
+
+                // 자동 매칭 로직
+                if (!detectedLat && latKeywords.some(k => lowerHeader === k || lowerHeader.includes(k))) {
+                    detectedLat = header;
+                }
+                if (!detectedLng && lngKeywords.some(k => lowerHeader === k || lowerHeader.includes(k))) {
+                    detectedLng = header;
+                }
+                if (!detectedLabel && labelKeywords.some(k => lowerHeader.includes(k))) {
+                    detectedLabel = header;
+                }
+            });
+
+            if (detectedLat) latSelect.value = detectedLat;
+            if (detectedLng) lngSelect.value = detectedLng;
+            if (detectedLabel) labelSelect.value = detectedLabel;
+        }
+
+        // ==========================================
+        // 5. 지도 위에 좌표 시각화하기
+        // ==========================================
+        function plotCoordinatesOnMap() {
+            const latCol = document.getElementById('latSelect').value;
+            const lngCol = document.getElementById('lngSelect').value;
+            const labelCol = document.getElementById('labelSelect').value;
+            const useCluster = document.getElementById('clusterToggle').checked;
+
+            if (!latCol || !lngCol) {
+                showToast('위도와 경도 열을 모두 선택해 주세요.', 'warning');
+                return;
+            }
+
+            // 기존 마커 레이어 제거 후 재생성
+            if (markersLayer) {
+                map.removeLayer(markersLayer);
+            }
+            markersLayer = useCluster ? L.markerClusterGroup() : L.layerGroup();
+            activeMarkers = [];
+
+            const bounds = [];
+            let validCount = 0;
+            let invalidCount = 0;
+
+            const locationListEl = document.getElementById('locationList');
+            locationListEl.innerHTML = '';
+
+            parsedCsvData.forEach((row, index) => {
+                const rawLat = parseFloat(String(row[latCol]).trim());
+                const rawLng = parseFloat(String(row[lngCol]).trim());
+
+                // 유효한 위도(-90 ~ 90), 경도(-180 ~ 180) 범위 검증 (0, 0 제외)
+                if (!isNaN(rawLat) && !isNaN(rawLng) &&
+                    rawLat >= -90 && rawLat <= 90 &&
+                    rawLng >= -180 && rawLng <= 180 &&
+                    !(rawLat === 0 && rawLng === 0)) {
+                    
+                    validCount++;
+                    const latLng = [rawLat, rawLng];
+                    bounds.push(latLng);
+
+                    // 마커 타이틀 및 팝업 HTML 구성
+                    const titleText = labelCol && row[labelCol] ? String(row[labelCol]) : `위치 #${validCount}`;
+                    const popupHtml = createPopupContent(row, titleText, rawLat, rawLng);
+
+                    const marker = L.marker(latLng).bindPopup(popupHtml, { maxWidth: 300 });
+                    markersLayer.addLayer(marker);
+                    activeMarkers.push({ marker, latLng, titleText });
+
+                    // 사이드바 목록에 추가 (성능을 위해 최대 200개까지만 목록 렌더링)
+                    if (validCount <= 200) {
+                        const item = document.createElement('div');
+                        item.className = 'p-2.5 hover:bg-blue-50 cursor-pointer transition flex items-center justify-between';
+                        item.innerHTML = `
+                            <div class="truncate pr-2">
+                                <p class="font-medium text-slate-800 truncate">${escapeHtml(titleText)}</p>
+                                <p class="text-[11px] text-slate-400">${rawLat.toFixed(5)}, ${rawLng.toFixed(5)}</p>
+                            </div>
+                            <span class="text-blue-500 text-[11px] shrink-0">이동 →</span>
+                        `;
+                        item.addEventListener('click', () => {
+                            map.setView(latLng, 16);
+                            if (useCluster && markersLayer.zoomToShowLayer) {
+                                markersLayer.zoomToShowLayer(marker, () => marker.openPopup());
+                            } else {
+                                marker.openPopup();
+                            }
+                        });
+                        locationListEl.appendChild(item);
+                    }
+                } else {
+                    invalidCount++;
+                }
+            });
+
+            map.addLayer(markersLayer);
+
+            // 결과 UI 업데이트
+            document.getElementById('dataSummarySection').classList.remove('hidden');
+            document.getElementById('validStats').textContent = `유효: ${validCount.toLocaleString()} / 제외: ${invalidCount.toLocaleString()}`;
+            
+            const overlayBadge = document.getElementById('mapOverlayBadge');
+            overlayBadge.classList.remove('hidden');
+            document.getElementById('markerCountText').textContent = validCount.toLocaleString();
+
+            if (validCount > 0) {
+                // 모든 마커가 한눈에 들어오도록 지도 시점 자동 맞춤
+                map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+                showToast(`총 ${validCount.toLocaleString()}개의 좌표가 지도에 표시되었습니다.`, 'success');
+            } else {
+                showToast('유효한 위도/경도 좌표를 찾지 못했습니다. 열 매핑을 확인하세요.', 'error');
+            }
+        }
+
+        /**
+         * 마커 클릭 시 나타나는 상세 정보 팝업 HTML 생성
+         */
+        function createPopupContent(row, title, lat, lng) {
+            let rowsHtml = '';
+            for (const [key, value] of Object.entries(row)) {
+                if (value !== null && value !== undefined && String(value).trim() !== '') {
+                    rowsHtml += `
+                        <tr class="border-b border-slate-100 last:border-0">
+                            <td class="py-1 pr-2 font-medium text-slate-500 align-top whitespace-nowrap">${escapeHtml(key)}</td>
+                            <td class="py-1 text-slate-800 break-all">${escapeHtml(String(value))}</td>
+                        </tr>
+                    `;
+                }
+            }
+
+            return `
+                <div class="font-sans text-xs">
+                    <div class="font-bold text-sm text-blue-700 pb-1.5 mb-1.5 border-b border-slate-200">
+                        ${escapeHtml(title)}
+                    </div>
+                    <div class="max-h-44 overflow-y-auto pr-1">
+                        <table class="w-full text-left border-collapse">
+                            <tbody>${rowsHtml}</tbody>
+                        </table>
+                    </div>
+                    <div class="mt-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-400 flex justify-between">
+                        <span>위도: ${lat.toFixed(6)}</span>
+                        <span>경도: ${lng.toFixed(6)}</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        /**
+         * XSS 방지용 HTML 이스케이프 함수
+         */
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // ==========================================
+        // 6. 초기화 및 샘플 CSV 다운로드
+        // ==========================================
+        function resetApplication() {
+            parsedCsvData = [];
+            csvHeaders = [];
+            activeMarkers = [];
+            if (markersLayer) {
+                markersLayer.clearLayers();
+            }
+            document.getElementById('csvFileInput').value = '';
+            document.getElementById('fileNameDisplay').textContent = '클릭하거나 CSV 파일을 드래그하세요';
+            document.getElementById('columnMappingSection').classList.add('hidden');
+            document.getElementById('dataSummarySection').classList.add('hidden');
+            document.getElementById('mapOverlayBadge').classList.add('hidden');
+            map.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+            showToast('데이터가 초기화되었습니다.', 'info');
+        }
+
+        function downloadSampleCSV() {
+            // UTF-8 BOM 추가하여 엑셀에서도 한글이 깨지지 않도록 구성
+            const bom = '\uFEFF';
+            const sampleContent = [
+                '장소명,카테고리,위도,경도,설명',
+                '서울시청,관공서,37.566535,126.977969,서울특별시 중구 세종대로 110',
+                '경복궁,문화재,37.579617,126.977041,조선 왕조 제일의 법궁',
+                '남산서울타워,랜드마크,37.551169,126.988227,서울의 상징적인 전망대',
+                '롯데월드타워,랜드마크,37.512558,127.102535,대한민국 최고층 빌딩',
+                '여의도한강공원,공원,37.528430,126.934267,한강변 대표 시민 휴식 공간',
+                '부산해운대해수욕장,관광지,35.158698,129.160384,대한민국 대표 해수욕장',
+                '제주성산일출봉,자연명소,33.458056,126.942500,유네스코 세계자연유산'
+            ].join('\n');
+
+            const blob = new Blob([bom + sampleContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.setAttribute('download', 'sample_locations.csv');
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
